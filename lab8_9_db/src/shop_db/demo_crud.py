@@ -21,6 +21,7 @@ def main() -> None:
     print("add_product ->", pid)
     print("add_product с несуществующим поставщиком ->", crud.add_product(db, "Призрак", 1, 1.0, 999))
     print("add_product с отрицательной ценой ->", crud.add_product(db, "Брак", 1, -5.0, sid))
+    print("add_product с отрицательной ценой ->", crud.add_product(db, "Брак", 1, 5.0, 56565))
 
     print("\n== Read ==")
     print("get_all(suppliers):")
