@@ -419,10 +419,8 @@ class ShopApp:
             if not keyword:
                 rows = all_rows
             elif "%" in keyword:
-                pattern = re.compile(
-                    ".*".join(re.escape(part) for part in keyword.split("%")), re.IGNORECASE
-                )
-                rows = [row for row in all_rows if pattern.search(str(row[1]))]
+                kw_lower = keyword.lower()
+                rows = [row for row in all_rows if kw_lower in str(row[1]).lower()]
             else:
                 kw_lower = keyword.lower()
                 rows = [row for row in all_rows if str(row[1]).lower().startswith(kw_lower)]
