@@ -1,4 +1,3 @@
-# Виртуальное окружение и кеши
 .venv/
 __pycache__/
 *.py[cod]
@@ -6,11 +5,8 @@ __pycache__/
 .mypy_cache/
 .coverage
 *.egg-info/
-
-# IDE
 .idea/
-
-# Рабочие данные и логи (папка logs/ сохраняется через .gitkeep)
 accounts_db.json
 logs/*
 !logs/.gitkeep
+report.txt
