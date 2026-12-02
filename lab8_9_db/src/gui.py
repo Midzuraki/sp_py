@@ -1,3 +1,4 @@
+import re
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -8,12 +9,14 @@ from shop_db.crud import (
     delete_record,
     get_all,
     get_by_id,
-    search_child_by_keyword,
     update_record,
 )
 
 PARENT = "suppliers"
 CHILD = "products"
+
+PHONE_RE = re.compile(r"\+?[\d\s\-\(\)]+")
+NON_DIGITS_RE = re.compile(r"\D")
 
 PARENT_COLUMNS = (
     ("id", "ID", 50),
@@ -49,6 +52,19 @@ def _required(text: str, label: str) -> str:
     return value
 
 
+def _validate_phone(text: str) -> str | None:
+    value = text.strip()
+    if not value:
+        return None
+    if not PHONE_RE.fullmatch(value):
+        raise ValueError(
+            "Ошибка ввода: «Телефон» может содержать только цифры, пробелы, скобки, дефис и '+' в начале"
+        )
+    if not (10 <= len(NON_DIGITS_RE.sub("", value)) <= 15):
+        raise ValueError("Ошибка ввода: номер телефона должен содержать от 10 до 15 цифр")
+    return value
+
+
 def _to_int(text: str, label: str, minimum=None) -> int:
     try:
         number = int(text.strip())
@@ -69,12 +85,27 @@ def _to_price(text: str) -> float:
     return price
 
 
+def _parse_supplier(values: dict) -> dict:
+    return {
+        "name": _required(values["name"], "Название"),
+        "manager": values["manager"].strip() or None,
+        "phone": _validate_phone(values["phone"]),
+    }
+
+
+def _parse_product(values: dict) -> dict:
+    return {
+        "name": _required(values["name"], "Наименование"),
+        "quantity": _to_int(values["quantity"], "Количество", minimum=0),
+        "price": _to_price(values["price"]),
+        "supplier_id": _to_int(values["supplier_id"], "ID поставщика"),
+    }
+
+
 def _cell(value) -> str:
     if value is None:
         return ""
-    if isinstance(value, float):
-        return f"{value:.2f}"
-    return str(value)
+    return f"{value:.2f}" if isinstance(value, float) else str(value)
 
 
 class ShopApp:
@@ -83,8 +114,6 @@ class ShopApp:
         self.db_path = db_path
         self.search_var = tk.StringVar()
         self.status_var = tk.StringVar()
-        self._form_vars = {}
-        self._form_submit = None
         self._build_ui()
         try:
             self._refresh_all()
@@ -113,7 +142,7 @@ class ShopApp:
             side="left", padx=4
         )
         ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=10)
-        ttk.Button(toolbar, text="Правка", command=self.on_edit_selected).pack(
+        ttk.Button(toolbar, text="Изменить", command=self.on_edit_selected).pack(
             side="left", padx=4
         )
         ttk.Button(toolbar, text="Удалить", command=self.on_delete_selected).pack(
@@ -137,18 +166,16 @@ class ShopApp:
         ttk.Label(search_bar, text="Поиск по названию:").pack(side="left")
         entry = ttk.Entry(search_bar, textvariable=self.search_var)
         entry.pack(side="left", fill="x", expand=True, padx=6)
-        entry.bind("<Return>", lambda event: self.on_search())
+        entry.bind("<Return>", lambda _: self.on_search())
         ttk.Button(search_bar, text="Искать", command=self.on_search).pack(side="left")
         ttk.Button(search_bar, text="Показать все", command=self.on_reset).pack(
             side="left", padx=(4, 0)
         )
         self.tree_child = self._make_tree(right, CHILD_COLUMNS, row=1)
 
-        self.tree_parent.bind(
-            "<<TreeviewSelect>>", lambda event: self._sync_selection(self.tree_parent, self.tree_child)
-        )
+        self.tree_parent.bind("<<TreeviewSelect>>", self.on_parent_select)
         self.tree_child.bind(
-            "<<TreeviewSelect>>", lambda event: self._sync_selection(self.tree_child, self.tree_parent)
+            "<<TreeviewSelect>>", lambda _: self._sync_selection(self.tree_child, self.tree_parent)
         )
 
         ttk.Label(root, textvariable=self.status_var, anchor="w", padding=(10, 3)).grid(
@@ -159,7 +186,7 @@ class ShopApp:
     def _make_tree(parent, columns, row: int) -> ttk.Treeview:
         tree = ttk.Treeview(
             parent,
-            columns=[name for name, _title, _width in columns],
+            columns=[name for name, _, _ in columns],
             show="headings",
             selectmode="browse",
         )
@@ -178,6 +205,23 @@ class ShopApp:
     def _sync_selection(active: ttk.Treeview, other: ttk.Treeview) -> None:
         if active.selection() and other.selection():
             other.selection_remove(other.selection())
+
+    def on_parent_select(self, _event=None) -> None:
+        self._sync_selection(self.tree_parent, self.tree_child)
+        selection = self.tree_parent.selection()
+        if not selection:
+            return
+        try:
+            values = self.tree_parent.item(selection[0], "values")
+            supplier_id = int(values[0])
+            filtered = [row for row in get_all(self.db_path, CHILD) if row[4] == supplier_id]
+            self.search_var.set("")
+            self._fill(self.tree_child, filtered)
+            self.status_var.set(
+                f"Поставщик «{values[1]}» (id={supplier_id}) — товаров: {len(filtered)}"
+            )
+        except Exception as error:
+            messagebox.showerror("Ошибка базы данных", f"Не удалось загрузить товары: {error}")
 
     @staticmethod
     def _fill(tree: ttk.Treeview, rows) -> None:
@@ -200,6 +244,15 @@ class ShopApp:
                 return table, int(tree.item(selection[0], "values")[0])
         return None, None
 
+    @staticmethod
+    def _center_window(win: tk.Toplevel) -> None:
+        win.update_idletasks()
+        w = win.winfo_reqwidth()
+        h = win.winfo_reqheight()
+        x = (win.winfo_screenwidth() - w) // 2
+        y = (win.winfo_screenheight() - h) // 2
+        win.geometry(f"+{x}+{y}")
+
     def _open_form(self, title, fields, initial, on_ok) -> None:
         win = tk.Toplevel(self.root)
         win.title(title)
@@ -220,77 +273,63 @@ class ShopApp:
                 first_entry = entry
 
         def submit() -> None:
-            on_ok(win, {key: variable.get() for key, variable in variables.items()})
+            on_ok(win, {key: var.get() for key, var in variables.items()})
 
         buttons = ttk.Frame(body)
         buttons.grid(row=len(fields), column=0, columnspan=2, sticky="e", pady=(10, 0))
         ttk.Button(buttons, text="Сохранить", command=submit).pack(side="left", padx=4)
         ttk.Button(buttons, text="Отмена", command=win.destroy).pack(side="left")
-        win.bind("<Return>", lambda event: submit())
-        win.bind("<Escape>", lambda event: win.destroy())
+        win.bind("<Return>", lambda _: submit())
+        win.bind("<Escape>", lambda _: win.destroy())
+        self._center_window(win)
         first_entry.focus_set()
         win.grab_set()
-        self._form_vars = variables
-        self._form_submit = submit
 
     def on_add_parent(self) -> None:
-        try:
-            self._open_form("Новый поставщик", SUPPLIER_FIELDS, {}, self.on_add_parent_ok)
-        except Exception as error:
-            messagebox.showerror("Ошибка", f"Не удалось открыть форму: {error}")
+        self._open_form("Новый поставщик", SUPPLIER_FIELDS, {}, self.on_add_parent_ok)
 
     def on_add_parent_ok(self, win, values) -> None:
         try:
-            name = _required(values["name"], "Название")
-            manager = values["manager"].strip() or None
-            phone = values["phone"].strip() or None
-            new_id = add_supplier(self.db_path, name, manager, phone)
+            data = _parse_supplier(values)
+            new_id = add_supplier(self.db_path, data["name"], data["manager"], data["phone"])
             win.destroy()
             self._refresh_all()
             self.status_var.set(f"Добавлен поставщик id={new_id}")
-            messagebox.showinfo("Готово", f"Поставщик «{name}» добавлен (id={new_id}).")
+            messagebox.showinfo("Готово", f"Поставщик «{data['name']}» добавлен (id={new_id}).")
         except ValueError as error:
             messagebox.showerror("Ошибка ввода", str(error))
         except Exception as error:
             messagebox.showerror("Ошибка базы данных", f"Не удалось добавить поставщика: {error}")
 
     def on_add_child(self) -> None:
-        try:
-            initial = {}
-            supplier_id = self._current_supplier_id()
-            if supplier_id is not None:
-                initial["supplier_id"] = str(supplier_id)
-            self._open_form("Новый товар", PRODUCT_FIELDS, initial, self.on_add_child_ok)
-        except Exception as error:
-            messagebox.showerror("Ошибка", f"Не удалось открыть форму: {error}")
-
-    def _current_supplier_id(self):
         table, record_id = self._selected()
+        supplier_id = None
         if table == PARENT:
-            return record_id
-        if table == CHILD:
+            supplier_id = record_id
+        elif table == CHILD:
             row = get_by_id(self.db_path, CHILD, record_id)
-            return row[4] if row else None
-        return None
+            supplier_id = row[4] if row else None
+
+        initial = {"supplier_id": str(supplier_id)} if supplier_id is not None else {}
+        self._open_form("Новый товар", PRODUCT_FIELDS, initial, self.on_add_child_ok)
 
     def on_add_child_ok(self, win, values) -> None:
         try:
-            name = _required(values["name"], "Наименование")
-            quantity = _to_int(values["quantity"], "Количество", minimum=0)
-            price = _to_price(values["price"])
-            supplier_id = _to_int(values["supplier_id"], "ID поставщика")
-            new_id = add_product(self.db_path, name, quantity, price, supplier_id)
+            data = _parse_product(values)
+            new_id = add_product(
+                self.db_path, data["name"], data["quantity"], data["price"], data["supplier_id"]
+            )
             if new_id is None:
                 messagebox.showerror(
                     "Поставщик не найден",
-                    f"Не удалось добавить товар: поставщика с id={supplier_id} нет в таблице.\n"
+                    f"Не удалось добавить товар: поставщика с id={data['supplier_id']} нет в таблице.\n"
                     "Укажите существующий id (выберите поставщика в левой таблице).",
                 )
                 return
             win.destroy()
             self._refresh_all()
             self.status_var.set(f"Добавлен товар id={new_id}")
-            messagebox.showinfo("Готово", f"Товар «{name}» добавлен (id={new_id}).")
+            messagebox.showinfo("Готово", f"Товар «{data['name']}» добавлен (id={new_id}).")
         except ValueError as error:
             messagebox.showerror("Ошибка ввода", str(error))
         except Exception as error:
@@ -300,17 +339,18 @@ class ShopApp:
         try:
             table, record_id = self._selected()
             if table is None:
-                messagebox.showinfo("Правка", "Выберите запись в одной из таблиц.")
+                messagebox.showinfo("Изменить", "Выберите запись в одной из таблиц.")
                 return
             row = get_by_id(self.db_path, table, record_id)
             if row is None:
                 messagebox.showerror("Запись не найдена", f"Записи с id={record_id} уже нет в БД.")
                 self._refresh_all()
                 return
+
             if table == PARENT:
                 fields = SUPPLIER_FIELDS
                 initial = {"name": row[1], "manager": row[2] or "", "phone": row[3] or ""}
-                title = f"Правка поставщика id={record_id}"
+                title = f"Изменить поставщика id={record_id}"
             else:
                 fields = PRODUCT_FIELDS
                 initial = {
@@ -319,7 +359,8 @@ class ShopApp:
                     "price": str(row[3]),
                     "supplier_id": str(row[4]),
                 }
-                title = f"Правка товара id={record_id}"
+                title = f"Изменить товар id={record_id}"
+
             self._open_form(
                 title,
                 fields,
@@ -332,23 +373,15 @@ class ShopApp:
     def on_edit_ok(self, win, table, record_id, values) -> None:
         try:
             if table == PARENT:
-                changes = {
-                    "name": _required(values["name"], "Название"),
-                    "manager": values["manager"].strip() or None,
-                    "phone": values["phone"].strip() or None,
-                }
+                changes = _parse_supplier(values)
                 failure = "Не удалось обновить поставщика: запись не найдена."
             else:
-                changes = {
-                    "name": _required(values["name"], "Наименование"),
-                    "quantity": _to_int(values["quantity"], "Количество", minimum=0),
-                    "price": _to_price(values["price"]),
-                    "supplier_id": _to_int(values["supplier_id"], "ID поставщика"),
-                }
+                changes = _parse_product(values)
                 failure = (
                     "Не удалось обновить товар: запись не найдена "
                     f"или поставщика с id={changes['supplier_id']} нет."
                 )
+
             if update_record(self.db_path, table, record_id, **changes):
                 win.destroy()
                 self._refresh_all()
@@ -365,30 +398,35 @@ class ShopApp:
         try:
             table, record_id = self._selected()
             if table is None:
-                messagebox.showinfo("Удаление", "Выберите запись в одной из таблиц.")
+                messagebox.showinfo("Удалить", "Выберите запись в одной из таблиц.")
                 return
-            what = "поставщика" if table == PARENT else "товар"
-            if not messagebox.askyesno("Подтверждение", f"Удалить {what} с id={record_id}?"):
+            kind = "поставщика" if table == PARENT else "товар"
+            if not messagebox.askyesno("Подтверждение", f"Удалить выбранный {kind} (id={record_id})?"):
                 return
             if delete_record(self.db_path, table, record_id):
                 self._refresh_all()
                 self.status_var.set(f"Удалена запись id={record_id}")
-            elif get_by_id(self.db_path, table, record_id) is None:
-                messagebox.showerror("Запись не найдена", f"Записи с id={record_id} уже нет в БД.")
-                self._refresh_all()
             else:
-                messagebox.showerror(
-                    "Нельзя удалить",
-                    "Нельзя удалить: сначала удалите связанные записи "
-                    "(товары этого поставщика).",
-                )
+                messagebox.showerror("Ошибка", "Запись не найдена в БД.")
         except Exception as error:
             messagebox.showerror("Ошибка базы данных", f"Не удалось удалить запись: {error}")
 
     def on_search(self) -> None:
         try:
             keyword = self.search_var.get().strip()
-            rows = search_child_by_keyword(self.db_path, keyword)
+            all_rows = get_all(self.db_path, CHILD)
+
+            if not keyword:
+                rows = all_rows
+            elif "%" in keyword:
+                pattern = re.compile(
+                    ".*".join(re.escape(part) for part in keyword.split("%")), re.IGNORECASE
+                )
+                rows = [row for row in all_rows if pattern.search(str(row[1]))]
+            else:
+                kw_lower = keyword.lower()
+                rows = [row for row in all_rows if str(row[1]).lower().startswith(kw_lower)]
+
             self._fill(self.tree_child, rows)
             suffix = f" по запросу «{keyword}»" if keyword else ""
             self.status_var.set(f"Найдено товаров: {len(rows)}{suffix}")
@@ -399,7 +437,6 @@ class ShopApp:
 
     def on_reset(self) -> None:
         try:
-            self.search_var.set("")
             self._refresh_all()
         except Exception as error:
             messagebox.showerror("Ошибка базы данных", f"Не удалось обновить таблицы: {error}")
